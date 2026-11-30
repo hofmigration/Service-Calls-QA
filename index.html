@@ -1,863 +1,726 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8"/>
-<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-<title>HOF Compliance Audit — Service Calls QA</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
-<style>
-:root {
-  --navy:        #12266e;
-  --navy-deep:   #0b1a52;
-  --navy-mid:    #1e3a8a;
-  --blue:        #2563eb;
-  --blue-lt:     #3b82f6;
-  --dxb:         #ea580c;
-  --dxb2:        #dc2626;
-  --bg:          #eef3ff;
-  --surface:     #f4f7ff;
-  --card:        #ffffff;
-  --border:      #c7d7f5;
-  --border-soft: #dce8fb;
-  --text:        #0f1c4d;
-  --muted:       #5a6a8e;
-  --yes:         #16a34a;
-  --no:          #dc2626;
-  --na:          #d97706;
-  --r:           10px;
-  --font:        'Space Grotesk', sans-serif;
-  --mono:        'Space Mono', monospace;
-}
-*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-html, body { height: 100%; overflow: hidden; }
-body { font-family: var(--font); background: var(--bg); color: var(--text); display: flex; flex-direction: column; }
+/*************************************************************
+ * HOF COMPLIANCE — SERVICE CALLS QA (Case Managers) · Apps Script
+ * -----------------------------------------------------------
+ *   1. Appends every audit as a row in the "Call Audits" tab
+ *   2. Writes the Score % for each audit
+ *   3. Highlights the row RED on a Critical Breach, AMBER on Questionnaire N/A
+ *   4. Summary tab: totals, average %, critical count, per-CM average
+ *   5. "Daily by Case Manager"   — per day, with a running collective %
+ *   6. "Monthly by Case Manager" — per month audit count + collective %
+ *   7. Serves a JSON feed (doGet) consumed by the Compliance Dashboard
+ *   8. Emails the result to the person audited, and a separate escalation
+ *      email to each person whose "Escalate" box is ticked (ESCALATIONS)
+ *
+ * AFTER PASTING: Save, then Deploy > Manage deployments > edit (pencil)
+ * > Version: New version > Deploy. The /exec URL stays the same.
+ * Run `rebuildNow` once from the editor to build the rollup tabs from
+ * audits already in the sheet.
+ *************************************************************/
 
-/* ─── HEADER ─────────────────────────────────── */
-.hdr {
-  height: 56px; flex-shrink: 0;
-  background: var(--navy-deep);
-  border-bottom: 2px solid var(--dxb);
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 0 24px; z-index: 200;
-}
-.hdr-brand { display: flex; align-items: center; gap: 11px; }
-.hdr-badge {
-  width: 32px; height: 32px; border-radius: 8px;
-  background: linear-gradient(135deg, var(--dxb), var(--dxb2));
-  display: flex; align-items: center; justify-content: center; font-size: 16px;
-}
-.hdr-name { font-size: 13px; font-weight: 700; color: #fff; letter-spacing: .02em; }
-.hdr-sub  { font-size: 10px; color: rgba(255,255,255,.4); text-transform: uppercase; letter-spacing: .07em; }
-.hdr-right { display: flex; align-items: center; gap: 9px; }
-.hpill {
-  padding: 3px 11px; border-radius: 20px;
-  font-size: 11px; font-weight: 700; letter-spacing: .05em; font-family: var(--mono);
-}
-.hpill.dxb  { background: rgba(234,88,12,.14); color: #fb923c; border: 1px solid rgba(234,88,12,.3); }
-.hpill.live { background: rgba(22,163,74,.12); color: #4ade80; border: 1px solid rgba(22,163,74,.25); }
-.btn-hdr {
-  padding: 6px 16px; border-radius: 7px; border: none;
-  background: linear-gradient(135deg, var(--dxb), var(--dxb2));
-  color: #fff; font-family: var(--font); font-size: 12px; font-weight: 600;
-  cursor: pointer; transition: opacity .2s; display: flex; align-items: center; gap: 5px;
-}
-.btn-hdr:hover { opacity: .82; }
+var SHEET_NAME   = 'Call Audits';
+var SUMMARY_NAME = 'Summary';
+var DAILY_NAME   = 'Daily by Case Manager';
+var MONTHLY_NAME = 'Monthly by Case Manager';
 
-/* ─── PAGE BODY ──────────────────────────────── */
-.page-body { display: flex; flex: 1; min-height: 0; overflow: hidden; }
-
-/* ─── SIDEBAR ────────────────────────────────── */
-.sidebar {
-  width: 270px; flex-shrink: 0;
-  background: var(--navy);
-  display: flex; flex-direction: column;
-  overflow-y: auto; padding: 22px 18px 20px;
-}
-
-.score-wrap { text-align: center; padding: 16px 0 14px; }
-.score-ring { position: relative; width: 116px; height: 116px; margin: 0 auto 10px; }
-.score-ring svg { width: 116px; height: 116px; transform: rotate(-90deg); }
-.ring-bg   { fill: none; stroke: rgba(255,255,255,.1); stroke-width: 9; }
-.ring-arc  { fill: none; stroke-width: 9; stroke-linecap: round;
-             stroke-dasharray: 313; stroke-dashoffset: 0;
-             transition: stroke-dashoffset .5s ease, stroke .4s ease; }
-.score-inner {
-  position: absolute; inset: 0;
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
-}
-.score-num {
-  font-family: var(--mono); font-size: 32px; font-weight: 700; color: #fff; line-height: 1;
-  transition: color .3s;
-}
-.score-denom { font-size: 10px; color: rgba(255,255,255,.38); margin-top: 1px; letter-spacing: .06em; }
-.score-grade { font-size: 11px; font-weight: 700; letter-spacing: .13em; text-transform: uppercase; margin-bottom: 2px; }
-.score-hint  { font-size: 10px; color: rgba(255,255,255,.4); }
-
-.sb-section-label {
-  font-size: 9px; font-weight: 700; letter-spacing: .15em;
-  text-transform: uppercase; color: rgba(255,255,255,.3);
-  margin: 16px 0 7px;
-}
-.chip-list { display: flex; flex-direction: column; gap: 5px; }
-.sb-chip {
-  display: flex; align-items: center; justify-content: space-between;
-  background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.08);
-  border-radius: 7px; padding: 6px 10px;
-  font-size: 11px; color: rgba(255,255,255,.55);
-  transition: all .2s;
-}
-.sb-chip.pass  { border-color: rgba(74,222,128,.28); color: rgba(255,255,255,.8); }
-.sb-chip.pass .cp { color: #4ade80; }
-.sb-chip.fail  { border-color: rgba(248,113,113,.28); }
-.sb-chip.fail .cp { color: #f87171; }
-.sb-chip.na-c  { border-color: rgba(251,191,36,.28); }
-.sb-chip.na-c .cp { color: #fbbf24; }
-.cp { font-family: var(--mono); font-size: 10px; font-weight: 700; }
-
-.sb-actions { margin-top: auto; padding-top: 18px; display: flex; flex-direction: column; gap: 7px; }
-.btn-sb-submit {
-  width: 100%; padding: 11px;
-  background: linear-gradient(135deg, var(--dxb), var(--dxb2));
-  border: none; border-radius: 8px;
-  color: #fff; font-family: var(--font); font-size: 13px; font-weight: 600;
-  cursor: pointer; transition: opacity .2s; display: flex; align-items: center; justify-content: center; gap: 7px;
-}
-.btn-sb-submit:hover { opacity: .84; }
-.btn-sb-submit:disabled { opacity: .38; cursor: not-allowed; }
-.btn-sb-reset {
-  width: 100%; padding: 9px;
-  background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.1);
-  border-radius: 8px; color: rgba(255,255,255,.5);
-  font-family: var(--font); font-size: 12px;
-  cursor: pointer; transition: all .2s;
-}
-.btn-sb-reset:hover { background: rgba(255,255,255,.11); color: #fff; }
-.btn-autofail {
-  width: 100%; padding: 11px;
-  background: rgba(220,38,38,.12); border: 1px solid rgba(220,38,38,.4);
-  border-radius: 8px; color: #f87171;
-  font-family: var(--font); font-size: 13px; font-weight: 600;
-  cursor: pointer; transition: all .2s;
-  display: flex; align-items: center; justify-content: center; gap: 7px;
-}
-.btn-autofail:hover { background: rgba(220,38,38,.22); border-color: #f87171; color: #fca5a5; }
-.btn-autofail.active {
-  background: rgba(220,38,38,.28); border-color: #ef4444; color: #fff;
-  box-shadow: 0 0 0 2px rgba(220,38,38,.35);
-}
-.autofail-notice {
-  background: rgba(220,38,38,.1); border: 1px solid rgba(220,38,38,.35);
-  border-radius: 7px; padding: 7px 10px;
-  font-size: 10px; color: #f87171; text-align: center;
-  font-weight: 600; letter-spacing: .04em;
-  display: none;
-}
-.autofail-notice.show { display: block; }
-
-/* ─── DEAL WASTED BUTTON (sidebar) ───────────── */
-.btn-deal-wasted {
-  width: 100%; padding: 11px;
-  background: rgba(217,119,6,.14); border: 1px solid rgba(217,119,6,.5);
-  border-radius: 8px; color: #fbbf24;
-  font-family: var(--font); font-size: 13px; font-weight: 600;
-  cursor: pointer; transition: all .2s;
-  display: flex; align-items: center; justify-content: center; gap: 7px;
-}
-.btn-deal-wasted:hover { background: rgba(217,119,6,.25); border-color: #fbbf24; color: #fde68a; }
-.btn-deal-wasted:disabled { opacity: .5; cursor: not-allowed; }
-.btn-deal-wasted.active {
-  background: linear-gradient(135deg, #dc2626, #b45309); border-color: #ef4444; color: #fff;
-  box-shadow: 0 0 0 2px rgba(220,38,38,.35);
-}
-
-/* ─── MAIN ───────────────────────────────────── */
-.main { flex: 1; overflow-y: auto; padding: 24px 28px; }
-
-.page-heading {
-  display: flex; align-items: flex-start; justify-content: space-between;
-  margin-bottom: 20px; padding-bottom: 16px;
-  border-bottom: 1px solid var(--border);
-  gap: 14px;
-}
-.ph-text h1 { font-size: 18px; font-weight: 700; color: var(--navy); }
-.ph-text h1 em { font-style: normal; color: var(--dxb); }
-.ph-text p  { font-size: 12px; color: var(--muted); margin-top: 3px; }
-.btn-top {
-  flex-shrink: 0;
-  padding: 9px 20px; border-radius: 8px; border: none;
-  background: linear-gradient(135deg, var(--dxb), var(--dxb2));
-  color: #fff; font-family: var(--font); font-size: 12px; font-weight: 600;
-  cursor: pointer; transition: opacity .2s; display: flex; align-items: center; gap: 6px;
-}
-.btn-top:hover { opacity: .85; }
-
-.config-banner {
-  background: #fffbeb; border: 1px solid #fcd34d;
-  border-radius: 8px; padding: 9px 13px;
-  font-size: 12px; color: #92400e;
-  margin-bottom: 16px; display: none;
-}
-.config-banner.show { display: block; }
-
-/* ─── SECTIONS ───────────────────────────────── */
-.section {
-  background: var(--card);
-  border: 1px solid var(--border-soft);
-  border-radius: var(--r);
-  margin-bottom: 12px;
-  box-shadow: 0 1px 3px rgba(18,38,110,.04);
-  overflow: hidden;
-}
-.sec-hdr {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 11px 15px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border-soft);
-}
-.sec-title { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--navy); }
-.sec-icon  { font-size: 15px; }
-.sec-pts   { font-family: var(--mono); font-size: 11px; font-weight: 700; color: var(--yes); }
-.sec-pts.z { color: var(--no); }
-.sec-body  { padding: 13px 15px; }
-
-/* ─── FIELDS ─────────────────────────────────── */
-.field { margin-bottom: 13px; }
-.field:last-child { margin-bottom: 0; }
-label {
-  display: block; font-size: 10px; font-weight: 700;
-  color: var(--muted); margin-bottom: 5px;
-  letter-spacing: .08em; text-transform: uppercase;
-}
-input[type=text], input[type=url], input[type=date], select, textarea {
-  width: 100%; background: var(--surface);
-  border: 1px solid var(--border); border-radius: 7px;
-  color: var(--text); font-family: var(--font); font-size: 13px;
-  padding: 8px 11px; outline: none;
-  transition: border-color .2s, box-shadow .2s; appearance: none;
-}
-input:focus, select:focus, textarea:focus {
-  border-color: var(--blue-lt);
-  box-shadow: 0 0 0 3px rgba(59,130,246,.1);
-}
-textarea { resize: vertical; min-height: 62px; }
-select option { background: #fff; color: var(--text); }
-.row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 11px; }
-
-/* ─── YES/NO ─────────────────────────────────── */
-.yn-group {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 9px 12px;
-  background: var(--surface); border: 1px solid var(--border-soft);
-  border-radius: 8px; margin-bottom: 6px;
-  transition: border-color .2s, background .2s;
-}
-.yn-group:last-child { margin-bottom: 0; }
-.yn-group.ay { border-color: rgba(22,163,74,.35); background: rgba(22,163,74,.04); }
-.yn-group.an { border-color: rgba(220,38,38,.35);  background: rgba(220,38,38,.04); }
-.yn-group.aa { border-color: rgba(217,119,6,.35);  background: rgba(217,119,6,.04); }
-.yn-key  { font-family: var(--mono); font-size: 10px; color: var(--muted); margin-right: 9px; flex-shrink: 0; }
-.yn-lbl  { font-size: 12px; font-weight: 500; color: var(--text); flex: 1; }
-.yn-btns { display: flex; gap: 5px; }
-.yn-btn {
-  border: 1px solid var(--border); background: var(--card);
-  border-radius: 6px; padding: 4px 13px;
-  font-size: 11px; font-weight: 600; cursor: pointer;
-  color: var(--muted); font-family: var(--font); transition: all .15s;
-}
-.yn-btn:hover { border-color: var(--navy); color: var(--navy); }
-.yn-btn.yes.active { background: rgba(22,163,74,.09); border-color: var(--yes); color: var(--yes); }
-.yn-btn.no.active  { background: rgba(220,38,38,.09); border-color: var(--no);  color: var(--no); }
-.yn-btn.na.active  { background: rgba(217,119,6,.09); border-color: var(--na);  color: var(--na); }
-.yn-btn.af {
-  border-color: rgba(220,38,38,.35); color: rgba(220,38,38,.7);
-  font-size: 10px; padding: 4px 9px; margin-left: 3px;
-}
-.yn-btn.af:hover { border-color: #dc2626; color: #dc2626; background: rgba(220,38,38,.07); }
-.yn-btn.af.active {
-  background: rgba(220,38,38,.18); border-color: #ef4444; color: #ef4444;
-  font-weight: 700; box-shadow: 0 0 0 2px rgba(220,38,38,.25);
-}
-.yn-group.aaf { border-color: rgba(220,38,38,.6) !important; background: rgba(220,38,38,.06) !important; }
-.yn-group.aaf .yn-lbl { color: #dc2626; }
-
-.na-notice {
-  font-size: 11px; color: var(--na);
-  background: rgba(217,119,6,.06); border: 1px solid rgba(217,119,6,.2);
-  border-radius: 6px; padding: 5px 10px;
-  margin-top: 6px; display: none;
-}
-.na-notice.show { display: block; }
-
-/* ─── BOTTOM ACTIONS ─────────────────────────── */
-.bottom-wrap { display: flex; gap: 9px; margin-top: 18px; flex-wrap: wrap; }
-.btn-submit {
-  flex: 1; padding: 12px 18px; border: none; border-radius: 9px;
-  background: linear-gradient(135deg, var(--dxb), var(--dxb2));
-  color: #fff; font-family: var(--font); font-size: 13px; font-weight: 600;
-  cursor: pointer; transition: opacity .2s;
-  display: flex; align-items: center; justify-content: center; gap: 7px;
-}
-.btn-submit:hover   { opacity: .86; }
-.btn-submit:disabled { opacity: .38; cursor: not-allowed; }
-.btn-reset {
-  padding: 12px 17px; background: var(--card);
-  border: 1px solid var(--border); border-radius: 9px;
-  color: var(--muted); font-family: var(--font); font-size: 12px;
-  cursor: pointer; transition: all .2s;
-}
-.btn-reset:hover { border-color: var(--navy); color: var(--navy); }
-
-/* ─── TOAST ──────────────────────────────────── */
-.toast {
-  position: fixed; bottom: 22px; left: 50%;
-  transform: translateX(-50%) translateY(90px);
-  background: var(--card); border: 1px solid var(--border);
-  border-radius: 10px; padding: 11px 18px;
-  font-size: 13px; font-weight: 500;
-  box-shadow: 0 8px 28px rgba(18,38,110,.13);
-  transition: transform .3s cubic-bezier(.34,1.56,.64,1);
-  z-index: 300; min-width: 230px; text-align: center;
-}
-.toast.show    { transform: translateX(-50%) translateY(0); }
-.toast.success { border-color: var(--yes); color: var(--yes); }
-.toast.error   { border-color: var(--no);  color: var(--no); }
-
-/* ─── DEAL WASTED CONFIRM MODAL ─────────────── */
-.modal-bg {
-  position: fixed; inset: 0; background: rgba(11,26,82,.55);
-  display: none; align-items: center; justify-content: center;
-  z-index: 400; padding: 20px;
-}
-.modal-bg.show { display: flex; }
-.modal-box {
-  background: var(--card); border-radius: 12px; padding: 22px 24px;
-  max-width: 420px; width: 100%;
-  box-shadow: 0 18px 50px rgba(11,26,82,.3);
-}
-.modal-title { font-size: 16px; font-weight: 700; color: var(--navy); margin-bottom: 8px; display: flex; align-items: center; gap: 8px; }
-.modal-text  { font-size: 13px; color: var(--muted); margin-bottom: 16px; line-height: 1.5; }
-.modal-link  { font-family: var(--mono); font-size: 11px; color: var(--navy); background: var(--surface); padding: 8px 10px; border-radius: 6px; word-break: break-all; margin-bottom: 16px; border: 1px solid var(--border-soft); }
-.modal-actions { display: flex; gap: 8px; justify-content: flex-end; }
-.btn-modal {
-  padding: 9px 16px; border-radius: 7px; border: 1px solid var(--border);
-  background: var(--card); color: var(--muted);
-  font-family: var(--font); font-size: 12px; font-weight: 600; cursor: pointer;
-  transition: all .15s;
-}
-.btn-modal:hover { border-color: var(--navy); color: var(--navy); }
-.btn-modal.primary {
-  background: linear-gradient(135deg, #d97706, #b45309);
-  border-color: transparent; color: #fff;
-}
-.btn-modal.primary:hover { opacity: .88; color: #fff; }
-.btn-modal:disabled { opacity: .5; cursor: not-allowed; }
-</style>
-</head>
-<body>
-
-<!-- HEADER -->
-<header class="hdr">
-  <div class="hdr-brand">
-    <div class="hdr-badge">⬡</div>
-    <div>
-      <div class="hdr-name">HOF · Compliance Audit</div>
-      <div class="hdr-sub">Case Manager Call Quality</div>
-    </div>
-  </div>
-  <div class="hdr-right">
-    <span class="hpill dxb">📞 CALL AUDIT</span>
-    <span class="hpill live">● LIVE</span>
-    <button class="btn-hdr" onclick="submitAudit()">⬆ Submit Audit</button>
-  </div>
-</header>
-
-<div class="page-body">
-
-  <!-- SIDEBAR -->
-  <aside class="sidebar">
-    <div class="score-wrap">
-      <div class="score-ring">
-        <svg viewBox="0 0 116 116">
-          <circle class="ring-bg"  cx="58" cy="58" r="49.8"/>
-          <circle class="ring-arc" cx="58" cy="58" r="49.8" id="ring-arc"/>
-        </svg>
-        <div class="score-inner">
-          <span class="score-num" id="total-score">100</span>
-          <span class="score-denom">/ 100</span>
-        </div>
-      </div>
-      <div class="score-grade" id="score-grade" style="color:#4ade80;">PERFECT</div>
-      <div class="score-hint"  id="score-hint">All criteria passing</div>
-    </div>
-
-    <div class="sb-section-label">Score Breakdown</div>
-    <div class="chip-list" id="chipList"></div>
-
-    <div class="sb-actions">
-      <div class="autofail-notice" id="autofailNotice">⛔ CRITICAL BREACH — Call quality forced to 0</div>
-      <label class="email-toggle esc-toggle" for="escalate">
-        <input type="checkbox" id="escalate">
-        <span class="et-box"></span>
-        <span class="et-text">⚠ Escalate to Adnan<small>Full report emailed to Adnan Rasool · Misbah copied</small></span>
-      </label>
-      <label class="email-toggle" for="sendEmail">
-        <input type="checkbox" id="sendEmail" onchange="saveEmailPref()">
-        <span class="et-box"></span>
-        <span class="et-text">✉ Email result to the person audited<small>Sent from your Gmail · Misbah copied</small></span>
-      </label>
-      <button class="btn-sb-submit" id="submitBtn" onclick="submitAudit()">⬆ Submit to Sheet</button>
-      <button class="btn-sb-reset" onclick="resetForm()">↺ Reset Form</button>
-    </div>
-  </aside>
-
-  <!-- MAIN -->
-  <main class="main">
-    <div class="page-heading">
-      <div class="ph-text">
-        <h1>Call <em>Quality Audit</em> — Case Managers</h1>
-        <p>Mark No on any criterion to deduct its weight from the live score on the left.</p>
-      </div>
-      <button class="btn-top" onclick="submitAudit()">⬆ Submit Audit to Sheet</button>
-    </div>
-
-    <div class="config-banner" id="config-banner">⚠ Apps Script URL not configured.</div>
-
-    <!-- CALL INFO -->
-    <div class="section">
-      <div class="sec-hdr"><div class="sec-title"><span class="sec-icon">◈</span> Call Information</div></div>
-      <div class="sec-body">
-        <div class="row2">
-          <div class="field">
-            <label>Case Manager / Writer *</label>
-            <select id="caseManager" required>
-              <option value="">— Select Person —</option>
-              <optgroup label="Case Managers">
-                <option>Brenda</option>
-                <option>Yamina</option>
-                <option>Ali Tariq</option>
-                <option>Anwar</option>
-                <option>Tamjeed</option>
-                <option>Thushara</option>
-                <option>Rahima</option>
-                <option>Warda Badar</option>
-                <option>Hashim</option>
-                <option>Zaryab</option>
-                <option>Maryam Chand</option>
-                <option>Hafiz Umer</option>
-                <option>Asad Mir</option>
-                <option>Raza Imran</option>
-              </optgroup>
-              <optgroup label="Petition Writers">
-                <option>Umme Aimon</option>
-                <option>Tahir Khalil Meo</option>
-                <option>Kushra Leigh Price</option>
-                <option>Neline Van Zyl</option>
-                <option>Aleena Najeeb</option>
-                <option>Mariyam Naeem</option>
-                <option>Yvete Ballim</option>
-                <option>Robin Williams</option>
-                <option>Rogini Govender</option>
-                <option>Samina Naseer</option>
-                <option>Nausheena Mahomed</option>
-                <option>Safiyé Khan</option>
-                <option>Fadzai Rose</option>
-                <option>Faryal Khalid Khan</option>
-                <option>Fatima Khalid Khan</option>
-                <option>Samra Goraya</option>
-                <option>Samantha Elliott</option>
-                <option>Aliza Ejaz</option>
-                <option>Aliyah Chimdalu Nandi</option>
-                <option>Kashaf Naeem</option>
-                <option>Kysha-Jade Nicholene</option>
-                <option>Neo Masakale</option>
-                <option>Rose Teresa Kekana</option>
-                <option>Annelize Badenhorst</option>
-              </optgroup>
-            </select>
-          </div>
-          <div class="field">
-            <label>Auditor Name *</label>
-            <select id="auditorName" required>
-              <option value="">— Select Auditor —</option>
-              <option>Misbah Hussain</option>
-            </select>
-          </div>
-        </div>
-        <div class="row2">
-          <div class="field"><label>Audit Date *</label><input type="date" id="auditDate"/></div>
-          <div class="field"><label>Ziwo ID *</label><input type="text" id="ziwoId" placeholder="e.g. 24815"/></div>
-        </div>
-        <div class="field">
-          <label>HubSpot Link *</label>
-          <input type="url" id="hubspotLink" placeholder="https://app.hubspot.com/contacts/..."/>
-        </div>
-        <div class="row2">
-          <div class="field"><label>Call Duration *</label><input type="text" id="callDuration" placeholder="e.g. 12:45"/></div>
-          <div class="field"><label>Comments / Observations</label><input type="text" id="comments" placeholder="Optional notes..."/></div>
-        </div>
-      </div>
-    </div>
-
-    <!-- AUDIT SECTIONS (rendered from SECTIONS) -->
-    <div id="sectionsContainer"></div>
-
-    <div class="bottom-wrap">
-      <button class="btn-reset" onclick="resetForm()">↺ Reset</button>
-      <button class="btn-submit" onclick="submitAudit()">⬆ Submit Audit to Sheet</button>
-    </div>
-  </main>
-</div>
-
-<div class="toast" id="toast"></div>
-
-<style>
-/* email tick box (dark sidebar) */
-.email-toggle {
-  display:flex; align-items:flex-start; gap:9px; cursor:pointer; user-select:none;
-  background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.12);
-  border-radius:8px; padding:9px 11px; transition:all .18s;
-}
-.email-toggle:hover { background:rgba(255,255,255,.1); }
-.email-toggle input { position:absolute; opacity:0; pointer-events:none; }
-.et-box {
-  flex-shrink:0; width:16px; height:16px; margin-top:1px; border-radius:4px;
-  border:1.5px solid rgba(255,255,255,.45); background:transparent; position:relative; transition:all .15s;
-}
-.email-toggle input:checked + .et-box { background:#4ade80; border-color:#4ade80; }
-.email-toggle input:checked + .et-box::after {
-  content:''; position:absolute; left:4.5px; top:1px; width:4px; height:8px;
-  border:solid #0b1a52; border-width:0 2px 2px 0; transform:rotate(45deg);
-}
-.email-toggle input:checked ~ .et-text { color:#fff; }
-.et-text { font-size:12px; font-weight:600; color:rgba(255,255,255,.7); line-height:1.35; }
-.et-text small { display:block; font-size:10px; font-weight:400; color:rgba(255,255,255,.4); margin-top:2px; }
-/* escalate tick box — amber, so it never looks like the routine email option */
-.email-toggle.esc-toggle input:checked + .et-box { background:#fbbf24; border-color:#fbbf24; }
-.email-toggle.esc-toggle:has(input:checked) { background:rgba(251,191,36,.14); border-color:rgba(251,191,36,.6); }
-.email-toggle.esc-toggle input:checked ~ .et-text { color:#fde68a; }
-/* section header toggles */
-.sec-hdr-right { display:flex; align-items:center; gap:8px; }
-.hdr-toggle {
-  font-family:'Space Grotesk',sans-serif; font-size:10px; font-weight:700; letter-spacing:.04em;
-  padding:5px 11px; border-radius:7px; cursor:pointer; transition:all .16s; white-space:nowrap;
-}
-.hdr-toggle.na      { background:#fff; border:1px solid #cbd5e1; color:#64748b; }
-.hdr-toggle.na:hover{ border-color:#f59e0b; color:#b45309; }
-.hdr-toggle.na.on   { background:#fef3c7; border-color:#f59e0b; color:#b45309; }
-.hdr-toggle.crit      { background:#fff; border:1px solid #fecaca; color:#dc2626; }
-.hdr-toggle.crit:hover{ background:#fef2f2; border-color:#ef4444; }
-.hdr-toggle.crit.on   { background:linear-gradient(135deg,#dc2626,#991b1b); border-color:#dc2626; color:#fff; }
-/* greyed-out section when N/A */
-.section.sec-off .sec-body { opacity:.42; pointer-events:none; }
-.section.sec-off .sec-pts  { color:#b45309 !important; }
-.boost-tag { color:#16a34a; font-weight:700; font-size:10px; margin-left:6px; }
-.na-hint { font-size:10.5px; color:#b45309; background:#fffbeb; border:1px solid #fde68a;
-  border-radius:7px; padding:7px 10px; margin-bottom:9px; }
-</style>
-
-<script>
-// ══════════════════════════════════════════════════════════
-// CONFIG — CASE MANAGER CALL AUDIT
-// ⚠ PASTE THE CALL-AUDIT WEB-APP URL BELOW (from its Apps Script deployment).
-// ══════════════════════════════════════════════════════════
-const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxJsDV0MVNC7rJGqrlkcYS12mEvryIHuLzrwrKbkQsF5mAkXTWsJnhtleC5TIo5t2IP/exec";
-const TEAM = "CASE MANAGERS";
-
-// Each item carries its own weight. `boost` = extra points the item receives
-// when the Questionnaire section is marked N/A (non-USA cases).
-const SECTIONS = [
-  { id:'opening',       n:1, icon:'👋', name:'Opening', items:[
-      { id:'openProfessional', label:'Professional opening', pts:5 },
-      { id:'openTone',         label:'Friendly tone',        pts:5 } ] },
-
-  { id:'process',       n:2, icon:'🔄', name:'Process', items:[
-      { id:'procExplained', label:'Process & timeline explained', pts:8, boost:6 },
-      { id:'procConfirmed', label:'Confirmed understanding',      pts:7, boost:4 } ] },
-
-  { id:'documents',     n:3, icon:'📄', name:'Documents', items:[
-      { id:'docList',  label:'Document list & reasons',  pts:9 },
-      { id:'docSteps', label:'Submission steps clear',   pts:6 } ] },
-
-  { id:'questionnaire', n:4, icon:'📋', name:'Questionnaire', usaOnly:true, naable:true, items:[
-      { id:'qExplained', label:'Explained & guided questionnaire', pts:6 },
-      { id:'qDoubts',    label:'Doubts resolved',                  pts:4 } ] },
-
-  { id:'queries',       n:5, icon:'❓', name:'Queries', items:[
-      { id:'qryAccurate',  label:'Answered accurately', pts:8 },
-      { id:'qryEscalated', label:'Escalated properly',  pts:7 } ] },
-
-  { id:'communication', n:6, icon:'🗣️', name:'Communication', items:[
-      { id:'commPace',    label:'Pace & listening', pts:7 },
-      { id:'commEmpathy', label:'Empathy',          pts:8 } ] },
-
-  { id:'critical',      n:7, icon:'⛔', name:'Critical Compliance', critical:true, items:[
-      { id:'critCompliance', label:'No false promises & privacy followed', pts:10 } ] },
-
-  { id:'closing',       n:8, icon:'✅', name:'Closing', items:[
-      { id:'closeNext', label:'Next steps & follow-up', pts:6 },
-      { id:'closeProf', label:'Ended professionally',   pts:4 } ] }
+var HEADERS = [
+  'Timestamp','Audit Date','Case Manager','Auditor','Ziwo ID','HubSpot Link','Call Duration',
+  // 1 Opening
+  'Professional opening','Friendly tone','Opening /10',
+  // 2 Process
+  'Process & timeline explained','Confirmed understanding','Process /15',
+  // 3 Documents
+  'Document list & reasons','Submission steps clear','Documents /15',
+  // 4 Questionnaire
+  'Explained & guided questionnaire','Doubts resolved','Questionnaire /10',
+  // 5 Queries
+  'Answered accurately','Escalated properly','Queries /15',
+  // 6 Communication
+  'Pace & listening','Empathy','Communication /15',
+  // 7 Critical
+  'No false promises & privacy followed','Critical /10',
+  // 8 Closing
+  'Next steps & follow-up','Ended professionally','Closing /10',
+  'Comments','Questionnaire N/A','Critical Breach','Score %'
 ];
 
-const SB_LABEL = {
-  opening:'Opening', process:'Process', documents:'Documents', questionnaire:'Questionnaire',
-  queries:'Queries', communication:'Communication', critical:'Critical', closing:'Closing'
+var COL_QNA      = 32; // AF · Questionnaire N/A
+var COL_CRITICAL = 33; // AG · Critical Breach
+var COL_SCORE    = 34; // AH · Score %
+var COL_ZIWO     = 5;  // E
+var EMAILS_TAB   = 'Team Emails';
+
+/* ══ TEAM ADDRESS BOOK ═══════════════════════════════════
+ * Seeds the "Team Emails" tab the first time it runs. After that the TAB
+ * is the source of truth — add or fix people there, no redeploy.
+ * Keys are the names exactly as they appear in the form's dropdown.
+ * Every address checked against HubSpot users on 2 Oct 2026.
+ * Kept server side so staff addresses aren't published on GitHub Pages.
+ */
+var TEAM_EMAILS = {
+  // Case managers
+  'Brenda':             'brenda@hofmigration.com',
+  'Yamina':             'yamina@hofmigration.com',
+  'Ali Tariq':          'alitariq@hofmigration.com',
+  'Anwar':              'anwar@hofmigration.com',
+  'Tamjeed':            'tamjeed@hofmigration.com',
+  'Thushara':           'thushara@hofmigration.com',
+  'Rahima':             'rahima@hofmigration.com',
+  'Warda Badar':        'warda@hofmigration.com',
+  'Hashim':             'hashimtahir@hofmigration.com',
+  'Zaryab':             'muhammadzaryab@hofmigration.com',
+  'Maryam Chand':       'maryamchand@hofmigration.com',
+  'Hafiz Umer':         'umer@hofmigration.com',     // HubSpot lists this address as Umer Masaud
+  'Asad Mir':           'asadmir@hofmigration.com',  // HubSpot: Muhammad Asad Mir
+  'Raza Imran':         'razaimran@hofmigration.com',
+  // Petition writers
+  'Umme Aimon':         'ummeaimon@hofmigration.com',
+  'Tahir Khalil Meo':   'tahirkhalil@hofmigration.com',
+  'Kushra Leigh Price': 'kushra@hofmigration.com',
+  'Neline Van Zyl':     'neline@hofmigration.com',
+  'Aleena Najeeb':      'aleenanajeeb@hofmigration.com',
+  'Mariyam Naeem':      'mariyam@hofmigration.com',
+  'Yvete Ballim':       'yvette@hofmigration.com',
+  'Robin Williams':     'robin@hofmigration.com',
+  'Rogini Govender':    'rogini@hofmigration.com',
+  'Samina Naseer':      'samina@hofmigration.com',
+  'Nausheena Mahomed':  'nausheenamahomed@hofmigration.com',
+  'Safiyé Khan':        'safiyekhan@hofmigration.com',
+  'Fadzai Rose':        'rose@hofmigration.com',
+  'Faryal Khalid Khan': 'faryalkhalid@hofmigration.com',
+  'Fatima Khalid Khan': 'fatimakhalid@hofmigration.com',
+  'Samra Goraya':       'samragoraya@hofmigration.com',
+  'Samantha Elliott':   'samanthamichelle@hofmigration.com',
+  // Writing team list additions — checked against HubSpot users 10 Nov 2026
+  'Aliza Ejaz':           'aliza@hofmigration.com',
+  'Aliyah Chimdalu Nandi':'aliyah@hofmigration.com',       // HubSpot: Aliyah Nze
+  'Kashaf Naeem':         'kashafnaeem@hofmigration.com',
+  'Kysha-Jade Nicholene': 'kysha@hofmigration.com',        // HubSpot: Kysha d'Abdon
+  'Neo Masakale':         'neomasakale@hofmigration.com',
+  'Rose Teresa Kekana':   'teresakekana@hofmigration.com', // HubSpot: Teresa Kekana
+  'Annelize Badenhorst':  'annelizebadenhorst@hofmigration.com',
+  'Buhle Ngoma':          'buhle.ngoma@hofmigration.com',   // joined Nov 2026 — confirmed in HubSpot
+  'Chido Olgah':          'chido@hofmigration.com'          // joined Nov 2026 — confirmed in HubSpot
 };
 
-const answers = {};              // itemId -> 'YES' | 'NO' | null
-let questionnaireNA = false;     // section 4 marked N/A (non-USA)
-let criticalBreach  = false;     // forces the whole score to 0 (reversible)
-const CIRC = 313;
+// Copied on every Service QA result email, whoever audited.
+// To copy more people, separate addresses with commas.
+var CC_EMAILS = 'misbah@hofmigration.com';   // Misbah Hussain — confirmed in HubSpot
 
-SECTIONS.forEach(s => s.items.forEach(i => answers[i.id] = null));
+// "Escalate" tick boxes. Each ticked box sends the full report as its own
+// email to that person, separate from the one to the person audited.
+// CC_EMAILS is copied. The key (adnan, kysha) must match data-esc on the
+// tick box in the form; if you change a person, change its label there too.
+var ESCALATIONS = {
+  adnan: { name: 'Adnan Rasool',  email: 'adnan@hofmigration.com' },   // confirmed in HubSpot
+  kysha: { name: "Kysha d'Abdon", email: 'kysha@hofmigration.com' }    // confirmed in HubSpot
+};
 
-window.addEventListener('DOMContentLoaded', () => {
-  document.getElementById('auditDate').value = new Date().toISOString().split('T')[0];
-  loadEmailPref();
-  if (!APPS_SCRIPT_URL || APPS_SCRIPT_URL.indexOf('PASTE_YOUR') === 0)
-    document.getElementById('config-banner').classList.add('show');
-  renderSections();
-  renderChips();
-  refreshScore();
-  warmup();
-});
+// The rubric as the form scores it: [itemId, label, points, boost].
+// `boost` = extra points an item gains when the Questionnaire is N/A.
+var EMAIL_SECTIONS = [
+  { id:'opening',       name:'Opening',             items:[['openProfessional','Professional opening',5],['openTone','Friendly tone',5]] },
+  { id:'process',       name:'Process',             items:[['procExplained','Process & timeline explained',8,6],['procConfirmed','Confirmed understanding',7,4]] },
+  { id:'documents',     name:'Documents',           items:[['docList','Document list & reasons',9],['docSteps','Submission steps clear',6]] },
+  { id:'questionnaire', name:'Questionnaire',       items:[['qExplained','Explained & guided questionnaire',6],['qDoubts','Doubts resolved',4]], naable:true },
+  { id:'queries',       name:'Queries',             items:[['qryAccurate','Answered accurately',8],['qryEscalated','Escalated properly',7]] },
+  { id:'communication', name:'Communication',       items:[['commPace','Pace & listening',7],['commEmpathy','Empathy',8]] },
+  { id:'critical',      name:'Critical Compliance', items:[['critCompliance','No false promises & privacy followed',10]] },
+  { id:'closing',       name:'Closing',             items:[['closeNext','Next steps & follow-up',6],['closeProf','Ended professionally',4]] }
+];
 
-function warmup() {
-  if (!APPS_SCRIPT_URL || APPS_SCRIPT_URL.indexOf('PASTE_YOUR') === 0) return;
-  try { fetch(APPS_SCRIPT_URL, { method:'GET', mode:'no-cors' }).catch(()=>{}); } catch(e){}
-}
+// Section summary columns (1-based) + their max, in display order.
+var SECTIONS = [
+  { id:'opening',       label:'Opening',            col:10, max:10 },
+  { id:'process',       label:'Process',            col:13, max:15 },
+  { id:'documents',     label:'Documents',          col:16, max:15 },
+  { id:'questionnaire', label:'Questionnaire',      col:19, max:10 },
+  { id:'queries',       label:'Queries',            col:22, max:15 },
+  { id:'communication', label:'Communication',      col:25, max:15 },
+  { id:'critical',      label:'Critical Compliance',col:27, max:10 },
+  { id:'closing',       label:'Closing',            col:30, max:10 }
+];
 
-/* ─── WEIGHTS ────────────────────────────────── */
-// An item's live weight: base points, plus its share of the Questionnaire's
-// 10 points when that section is N/A.
-function itemPts(item) {
-  return item.pts + (questionnaireNA && item.boost ? item.boost : 0);
-}
-function sectionActive(sec) { return !(sec.naable && questionnaireNA); }
-function sectionMax(sec) {
-  if (!sectionActive(sec)) return 0;
-  return sec.items.reduce((t,i) => t + itemPts(i), 0);
-}
-function sectionEarned(sec) {
-  if (!sectionActive(sec)) return 0;
-  return sec.items.reduce((t,i) => t + (answers[i.id] === 'NO' ? 0 : itemPts(i)), 0);
-}
-
-/* ─── RENDER ─────────────────────────────────── */
-function renderSections() {
-  document.getElementById('sectionsContainer').innerHTML = SECTIONS.map(sec => {
-    const off = !sectionActive(sec);
-    const rows = sec.items.map((item, idx) => {
-      const boosted = questionnaireNA && item.boost;
-      return `
-        <div class="yn-group" id="grp-${item.id}">
-          <span class="yn-key">${sec.n}.${idx+1}</span>
-          <span class="yn-lbl">${item.label}
-            <span style="color:var(--muted);font-weight:600;"> — ${itemPts(item)}%</span>
-            ${boosted ? `<span class="boost-tag">+${item.boost}</span>` : ''}
-          </span>
-          <div class="yn-btns">
-            <button class="yn-btn yes" data-item="${item.id}" data-val="YES">✓ Yes</button>
-            <button class="yn-btn no"  data-item="${item.id}" data-val="NO">✗ No</button>
-          </div>
-        </div>`;
-    }).join('');
-
-    const toggles =
-      (sec.naable  ? `<button class="hdr-toggle na${questionnaireNA?' on':''}" onclick="toggleQuestionnaireNA()">${questionnaireNA?'✓ N/A — Non-USA':'— N/A'}</button>` : '') +
-      (sec.critical ? `<button class="hdr-toggle crit${criticalBreach?' on':''}" onclick="toggleCriticalBreach()">${criticalBreach?'✓ Breach — score 0':'⚠ Critical Breach'}</button>` : '');
-
-    return `
-    <div class="section${off?' sec-off':''}" id="sec-${sec.id}">
-      <div class="sec-hdr">
-        <div class="sec-title"><span class="sec-icon">${sec.icon}</span> ${sec.n}. ${sec.name}${sec.usaOnly?' <span style="font-size:10px;color:var(--muted);font-weight:600;">· USA only</span>':''}</div>
-        <div class="sec-hdr-right">
-          ${toggles}
-          <div class="sec-pts" id="pts-${sec.id}">${sectionEarned(sec)} / ${sectionMax(sec)}</div>
-        </div>
-      </div>
-      <div class="sec-body">
-        ${off ? '<div class="na-hint">Marked N/A — these 10 points move to section 2 (Process).</div>' : ''}
-        ${rows}
-      </div>
-    </div>`;
-  }).join('');
-
-  document.getElementById('sectionsContainer')
-    .querySelectorAll('.yn-btn').forEach(b => b.addEventListener('click', () => handleYN(b)));
-  restoreSelections();
-}
-
-function restoreSelections() {
-  Object.keys(answers).forEach(id => {
-    const val = answers[id]; if (!val) return;
-    const grp = document.getElementById('grp-' + id); if (!grp) return;
-    const btn = grp.querySelector(`.yn-btn[data-val="${val}"]`); if (!btn) return;
-    btn.classList.add('active');
-    grp.classList.add(val === 'YES' ? 'ay' : 'an');
-  });
-}
-
-function renderChips() {
-  document.getElementById('chipList').innerHTML = SECTIONS.map(sec =>
-    `<div class="sb-chip pass" data-key="${sec.id}"><span>${SB_LABEL[sec.id]}</span><span class="cp" id="cp-${sec.id}">—</span></div>`
-  ).join('');
-}
-
-/* ─── INTERACTION ────────────────────────────── */
-function handleYN(btn) {
-  const id = btn.dataset.item, val = btn.dataset.val;
-  answers[id] = val;
-  const grp = btn.closest('.yn-group');
-  grp.querySelectorAll('.yn-btn').forEach(b => b.classList.remove('active'));
-  btn.classList.add('active');
-  grp.classList.remove('ay','an');
-  grp.classList.add(val === 'YES' ? 'ay' : 'an');
-  refreshScore();
-}
-
-// Section 4 N/A — its 10 points move into Process (8+6=14, 7+4=11).
-// Clicking again reverses it.
-function toggleQuestionnaireNA() {
-  questionnaireNA = !questionnaireNA;
-  if (questionnaireNA) SECTIONS.find(s=>s.naable).items.forEach(i => answers[i.id] = null);
-  renderSections();
-  refreshScore();
-  showToast(questionnaireNA
-    ? 'Questionnaire N/A — 10% moved to Process (14% + 11%).'
-    : 'Questionnaire re-enabled — Process back to 8% + 7%.', questionnaireNA ? 'success' : 'success');
-}
-
-// Critical breach — forces total to 0. Clicking again reverses it.
-function toggleCriticalBreach() {
-  criticalBreach = !criticalBreach;
-  renderSections();
-  refreshScore();
-  showToast(criticalBreach
-    ? '⛔ Critical breach — call quality set to 0.'
-    : '↩ Critical breach removed — score restored.', criticalBreach ? 'error' : 'success');
-}
-
-/* ─── SCORING ────────────────────────────────── */
-function calcScore() {
-  if (criticalBreach) return 0;
-  let total = 0;
-  SECTIONS.forEach(sec => { total += sectionEarned(sec); });
-  return Math.round(total * 10) / 10;
-}
-
-function refreshScore() {
-  const total = calcScore();
-  document.getElementById('total-score').textContent = total;
-
-  const arc = document.getElementById('ring-arc');
-  arc.style.strokeDashoffset = CIRC - (total/100)*CIRC;
-  arc.style.stroke = total>=85 ? '#4ade80' : total>=60 ? '#fbbf24' : '#f87171';
-
-  const g = document.getElementById('score-grade'), h = document.getElementById('score-hint');
-  if (criticalBreach)   { g.style.color='#f87171'; g.textContent='CRITICAL BREACH'; h.textContent='Call quality forced to 0'; }
-  else if (total===100) { g.style.color='#4ade80'; g.textContent='PERFECT';     h.textContent='All criteria passing'; }
-  else if (total>=85)   { g.style.color='#4ade80'; g.textContent='COMPLIANT';   h.textContent='Above 85% target'; }
-  else if (total>=60)   { g.style.color='#fbbf24'; g.textContent='NEEDS WORK';  h.textContent='Below 85% target'; }
-  else                  { g.style.color='#f87171'; g.textContent='CRITICAL';    h.textContent='Significant gaps found'; }
-
-  document.getElementById('autofailNotice').classList.toggle('show', criticalBreach);
-
-  SECTIONS.forEach(sec => {
-    const earned = criticalBreach ? 0 : sectionEarned(sec), max = sectionMax(sec);
-    const pEl = document.getElementById('pts-'+sec.id);
-    if (pEl) { pEl.textContent = `${earned} / ${max}`; pEl.className = 'sec-pts' + (max>0 && earned<max ? ' z' : ''); }
-    const chip = document.querySelector(`.sb-chip[data-key="${sec.id}"]`), cp = document.getElementById('cp-'+sec.id);
-    if (chip && cp) {
-      if (!sectionActive(sec)) { cp.textContent = 'N/A'; chip.className = 'sb-chip na-c'; }
-      else { cp.textContent = `${earned}/${max}`; chip.className = 'sb-chip ' + (earned===max ? 'pass' : 'fail'); }
+function doPost(e) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var d = JSON.parse(e.postData.contents);
+    if (d.action === 'checkZiwo') {
+      return json_({ status: 'success', results: checkZiwo_(d.ziwoIds || [d.ziwoId]) });
     }
-  });
-}
+    appendAudit_(d);
+    rebuildRollups_();
 
-/* ─── SUBMIT ─────────────────────────────────── */
-function submitAudit() {
-  const cm = document.getElementById('caseManager').value,
-        au = document.getElementById('auditorName').value,
-        zw = document.getElementById('ziwoId').value.trim(),
-        hl = document.getElementById('hubspotLink').value.trim(),
-        du = document.getElementById('callDuration').value.trim();
-
-  if (!cm || !au || !zw || !hl || !du) {
-    showToast('Fill in Case Manager, Auditor, Ziwo ID, HubSpot link and Call duration.','error'); return;
+    // The audit is already saved. An email problem must never undo that,
+    // so it is reported back separately instead of failing the request.
+    var out = { status: 'success' };
+    if (d.sendEmail === true || d.sendEmail === 'YES' || d.sendEmail === 'true') {
+      try {
+        var to = emailFor_(d.caseManager);
+        if (!to) {
+          out.email = 'no-address';
+        } else {
+          var cc = sendAuditEmail_(d, to);
+          out.email = 'sent';
+          out.emailTo = to;
+          if (cc) out.emailCc = cc;
+        }
+      } catch (mailErr) {
+        out.email = 'failed';
+        out.emailError = String(mailErr).slice(0, 160);
+      }
+    }
+    // One separate email per ticked "Escalate" box.
+    var escKeys = escalationKeys_(d.escalate);
+    if (escKeys.length) {
+      var escSent = [], escErrors = [];
+      escKeys.forEach(function (k) {
+        var person = ESCALATIONS[k];
+        try { sendEscalationEmail_(d, person); escSent.push(person.name); }
+        catch (escErr) { escErrors.push(person.name + ': ' + String(escErr).slice(0, 120)); }
+      });
+      out.escalation = escErrors.length ? 'failed' : 'sent';
+      if (escSent.length)   out.escalatedTo = nameList_(escSent, ' & ');
+      if (escErrors.length) out.escalationError = escErrors.join('; ');
+    }
+    return json_(out);
+  } catch (err) {
+    return json_({ status: 'error', message: String(err) });
+  } finally {
+    lock.releaseLock();
   }
-  if (!APPS_SCRIPT_URL || APPS_SCRIPT_URL.indexOf('PASTE_YOUR') === 0) {
-    showToast('Call-audit web-app URL not set. Paste it into the code first.','error'); return;
+}
+
+// ?action=ping -> health check.  No params -> dashboard JSON feed.
+function doGet(e) {
+  var action = (e && e.parameter && e.parameter.action) || 'feed';
+  if (action === 'ping') {
+    return ContentService.createTextOutput('HOF Service Calls QA endpoint is live.');
+  }
+  try {
+    return json_(buildFeed_());
+  } catch (err) {
+    return json_({ ok: false, error: String(err) });
+  }
+}
+
+/* -- APPEND ONE AUDIT ---------------------------------- */
+function appendAudit_(d) {
+  var sh = ensureSheets_();
+  var score = Number(d.score);
+  if (isNaN(score)) score = Number(d.scorePercent) || 0;
+
+  var qna      = (d.questionnaireNA === 'YES' || d.questionnaireNA === true);
+  var critical = (d.criticalBreach  === 'YES' || d.criticalBreach  === true);
+
+  var row = [
+    new Date(),
+    d.auditDate || Utilities.formatDate(new Date(), tz_(), 'yyyy-MM-dd'),
+    d.caseManager || '',
+    d.auditorName || '',
+    d.ziwoId || '',
+    d.hubspotLink || '',
+    d.callDuration || '',
+
+    d.openProfessional || '', d.openTone || '',     d.sec_opening || '',
+    d.procExplained || '',    d.procConfirmed || '', d.sec_process || '',
+    d.docList || '',          d.docSteps || '',      d.sec_documents || '',
+    d.qExplained || '',       d.qDoubts || '',       d.sec_questionnaire || '',
+    d.qryAccurate || '',      d.qryEscalated || '',  d.sec_queries || '',
+    d.commPace || '',         d.commEmpathy || '',   d.sec_communication || '',
+    d.critCompliance || '',   d.sec_critical || '',
+    d.closeNext || '',        d.closeProf || '',     d.sec_closing || '',
+
+    d.comments || '',
+    qna ? 'YES' : '',
+    critical ? 'YES' : '',
+    score
+  ];
+
+  sh.appendRow(row);
+  var r = sh.getLastRow();
+  sh.getRange(r, COL_SCORE).setNumberFormat('0.0"%"');
+  // Write Call Duration back as text so Sheets can't turn "12:05" into a clock time.
+  sh.getRange(r, 7).setNumberFormat('@').setValue(d.callDuration || '');
+
+  if (critical) {
+    sh.getRange(r, 1, 1, HEADERS.length).setBackground('#fde2e2');
+    sh.getRange(r, COL_CRITICAL).setFontColor('#b91c1c').setFontWeight('bold');
+  } else if (qna) {
+    sh.getRange(r, 1, 1, HEADERS.length).setBackground('#fff7e6');
+    sh.getRange(r, COL_QNA).setFontColor('#b45309').setFontWeight('bold');
+  }
+}
+
+/* -- DUPLICATE LOOKUP ---------------------------------- */
+function checkZiwo_(ids) {
+  var out = {};
+  (ids || []).forEach(function (id) { out[String(id).trim()] = []; });
+  var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAME);
+  if (!sh || sh.getLastRow() < 2) return out;
+
+  var vals = sh.getRange(2, 1, sh.getLastRow() - 1, HEADERS.length).getValues();
+  vals.forEach(function (r) {
+    var cell = String(r[COL_ZIWO - 1] || '');
+    if (!cell) return;
+    cell.split(/[\s,;]+/).filter(String).forEach(function (f) {
+      if (!out.hasOwnProperty(f)) return;
+      out[f].push({
+        date: fmtDate_(r[1]), consultant: r[2], auditor: r[3], score: r[COL_SCORE - 1]
+      });
+    });
+  });
+  return out;
+}
+
+/* -- DASHBOARD FEED ------------------------------------ */
+// { ok, team, criteria:[{id,label,weight}], rows:[{...,checks:[]}] }
+// check values: 1 = full marks, 0 = points lost, -1 = N/A
+function buildFeed_() {
+  var criteria = SECTIONS.map(function (s) {
+    return { id: s.id, label: s.label, weight: s.max };
+  });
+
+  var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAME);
+  if (!sh || sh.getLastRow() < 2) return { ok: true, team: 'SERVICE', criteria: criteria, rows: [] };
+
+  var rng  = sh.getRange(2, 1, sh.getLastRow() - 1, HEADERS.length);
+  var vals = rng.getValues();
+  var disp = rng.getDisplayValues();   // duration exactly as the sheet shows it
+  var rows = [];
+
+  vals.forEach(function (r, idx) {
+    var cm = r[2];
+    if (!cm) return;
+    var checks = SECTIONS.map(function (s) {
+      var raw = String(r[s.col - 1] || '').trim();
+      if (!raw || raw.toUpperCase() === 'N/A') return -1;
+      var p = raw.split('/');
+      var earned = parseFloat(p[0]), max = parseFloat(p[1]);
+      if (isNaN(earned) || isNaN(max) || max === 0) return -1;
+      return earned >= max ? 1 : 0;
+    });
+    rows.push({
+      date:       fmtDate_(r[1]),
+      consultant: cm,
+      auditor:    r[3],
+      ziwo:       String(r[COL_ZIWO - 1] || ''),
+      link:       r[5] || '',
+      duration:    disp[idx][6] || '',
+      durationSec: durSec_(disp[idx][6] || ''),
+      comment:    r[COL_QNA - 2] || '',
+      questionnaireNA: String(r[COL_QNA - 1] || '') === 'YES',
+      critical:   String(r[COL_CRITICAL - 1] || '') === 'YES',
+      score:      Number(r[COL_SCORE - 1]) || 0,
+      checks:     checks
+    });
+  });
+
+  return { ok: true, team: 'SERVICE', criteria: criteria, rows: rows };
+}
+
+/* -- ROLLUP TABS --------------------------------------- */
+function rebuildRollups_() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sh = ss.getSheetByName(SHEET_NAME);
+  if (!sh || sh.getLastRow() < 2) return;
+
+  var vals = sh.getRange(2, 1, sh.getLastRow() - 1, HEADERS.length).getValues();
+  var daily = {}, monthly = {};
+
+  vals.forEach(function (r) {
+    var date = fmtDate_(r[1]), cm = r[2], score = Number(r[COL_SCORE - 1]);
+    if (!date || !cm || isNaN(score)) return;
+
+    var dk = cm + '||' + date;
+    if (!daily[dk]) daily[dk] = { cm: cm, date: date, n: 0, sum: 0 };
+    daily[dk].n++; daily[dk].sum += score;
+
+    var mk = cm + '||' + date.substring(0, 7);
+    if (!monthly[mk]) monthly[mk] = { cm: cm, month: date.substring(0, 7), n: 0, sum: 0 };
+    monthly[mk].n++; monthly[mk].sum += score;
+  });
+
+  var dRows = Object.keys(daily).map(function (k) { return daily[k]; });
+  dRows.sort(function (a, b) {
+    return a.cm === b.cm ? (a.date < b.date ? -1 : 1) : (a.cm < b.cm ? -1 : 1);
+  });
+  var run = {}, dOut = [];
+  dRows.forEach(function (x) {
+    if (!run[x.cm]) run[x.cm] = { n: 0, sum: 0 };
+    run[x.cm].n += x.n; run[x.cm].sum += x.sum;
+    dOut.push([ x.date, x.cm, x.n, round1_(x.sum / x.n),
+                run[x.cm].n, round1_(run[x.cm].sum / run[x.cm].n) ]);
+  });
+  writeTab_(ss, DAILY_NAME,
+    ['Date','Case Manager','Audits That Day','Day Avg %','Audits To Date','Collective Avg %'],
+    dOut, [4, 6]);
+
+  var mRows = Object.keys(monthly).map(function (k) { return monthly[k]; });
+  mRows.sort(function (a, b) {
+    return a.cm === b.cm ? (a.month < b.month ? -1 : 1) : (a.cm < b.cm ? -1 : 1);
+  });
+  var mOut = mRows.map(function (x) {
+    return [x.month, monthLabel_(x.month), x.cm, x.n, round1_(x.sum / x.n)];
+  });
+  writeTab_(ss, MONTHLY_NAME,
+    ['Month Key','Month','Case Manager','Audits','Monthly Collective %'],
+    mOut, [5]);
+}
+
+function writeTab_(ss, name, headers, rows, pctCols) {
+  var t = ss.getSheetByName(name);
+  if (!t) t = ss.insertSheet(name);
+  t.clear();
+  t.getRange(1, 1, 1, headers.length).setValues([headers])
+    .setFontWeight('bold').setBackground('#12266e').setFontColor('#ffffff')
+    .setWrap(true).setVerticalAlignment('middle');
+  t.setFrozenRows(1);
+  if (rows.length) {
+    t.getRange(2, 1, rows.length, headers.length).setValues(rows);
+    (pctCols || []).forEach(function (c) {
+      t.getRange(2, c, rows.length, 1).setNumberFormat('0.0"%"');
+    });
+  }
+  t.setColumnWidth(1, 110);
+  t.setColumnWidth(2, 170);
+  t.setColumnWidth(3, 170);
+}
+
+// Run once from the editor to build rollups from existing audits.
+function rebuildNow() { rebuildRollups_(); }
+
+/* -- CREATE / VERIFY TABS ------------------------------ */
+function ensureSheets_() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sh = ss.getSheetByName(SHEET_NAME);
+  if (!sh) {
+    sh = ss.insertSheet(SHEET_NAME);
+    sh.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS])
+      .setFontWeight('bold').setBackground('#12266e').setFontColor('#ffffff')
+      .setWrap(true).setVerticalAlignment('middle');
+    sh.setFrozenRows(1);
+    sh.setFrozenColumns(3);
+    sh.getRange(2, COL_SCORE, sh.getMaxRows() - 1, 1).setNumberFormat('0.0"%"');
+    sh.setColumnWidth(6, 240);
+    sh.setColumnWidth(30, 240);
+  }
+  ensureSummary_(ss);
+  return sh;
+}
+
+function ensureSummary_(ss) {
+  var sm = ss.getSheetByName(SUMMARY_NAME);
+  if (sm) return sm;
+  sm = ss.insertSheet(SUMMARY_NAME, 0);
+  var q = "'" + SHEET_NAME + "'";
+
+  sm.getRange('A1').setValue('HOF Service Calls QA - Live Summary')
+    .setFontSize(15).setFontWeight('bold').setFontColor('#12266e');
+
+  var rows = [
+    ['Total Audits',      '=COUNTA(' + q + '!B2:B)'],
+    ['Average Score %',   '=IFERROR(AVERAGE(' + q + '!AH2:AH),0)'],
+    ['Critical Breaches', '=COUNTIF(' + q + '!AG2:AG,"YES")'],
+    ['Questionnaire N/A', '=COUNTIF(' + q + '!AF2:AF,"YES")']
+  ];
+  sm.getRange(3, 1, rows.length, 2).setValues(rows);
+  sm.getRange(3, 1, rows.length, 1).setFontWeight('bold');
+  sm.getRange('B4').setNumberFormat('0.0"%"');
+  sm.getRange(3, 2, rows.length, 1).setFontSize(13);
+
+  sm.getRange('A8').setValue('Average Score % by Case Manager')
+    .setFontWeight('bold').setFontColor('#ea580c');
+  sm.getRange('A9').setFormula(
+    '=IFERROR(QUERY({' + q + '!C2:C,' + q + '!AH2:AH}, ' +
+    '"select Col1, avg(Col2), count(Col1) where Col1 is not null group by Col1 order by avg(Col2) desc ' +
+    'label Col1 \'Case Manager\', avg(Col2) \'Avg Score %\', count(Col1) \'Audits\'",0), "No data yet")'
+  );
+
+  sm.setColumnWidth(1, 230);
+  sm.setColumnWidth(2, 140);
+  return sm;
+}
+
+// Call Duration is entered as mm:ss. Google Sheets often reinterprets "25:46"
+// as a clock time and shows it as "25:46:00" — the trailing :00 is Sheets',
+// not the auditor's. Rules:
+//   "mm:ss"    -> minutes:seconds
+//   "mm:ss:00" -> minutes:seconds (ignore the zero Sheets added)
+//   "h:mm:ss"  -> real h:mm:ss when the third part is non-zero
+//   bare number-> minutes
+// Returns whole seconds.
+function durSec_(v) {
+  var s = String(v == null ? '' : v).trim();
+  if (!s) return 0;
+  if (s.indexOf(':') !== -1) {
+    var p = s.split(':');
+    var a = parseInt(p[0], 10) || 0;
+    var b = parseInt(p[1], 10) || 0;
+    if (p.length === 2) return a * 60 + b;
+    var c = parseInt(p[2], 10) || 0;
+    if (c === 0) return a * 60 + b;
+    return a * 3600 + b * 60 + c;
+  }
+  var n = parseFloat(s);
+  return isNaN(n) ? 0 : Math.round(n * 60);
+}
+
+/* ══ ADDRESS LOOKUP ══════════════════════════════════════ */
+function emailBook_() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sh = ss.getSheetByName(EMAILS_TAB);
+  if (!sh) {
+    sh = ss.insertSheet(EMAILS_TAB);
+    sh.getRange(1, 1, 1, 2).setValues([['Person', 'Email']])
+      .setFontWeight('bold').setBackground('#12266e').setFontColor('#ffffff');
+    sh.setFrozenRows(1);
+    var seed = Object.keys(TEAM_EMAILS).map(function (n) { return [n, TEAM_EMAILS[n]]; });
+    sh.getRange(2, 1, seed.length, 2).setValues(seed);
+    sh.setColumnWidth(1, 220); sh.setColumnWidth(2, 290);
+  }
+  // Start from the list in this file, so people added here later still get
+  // their email even after the tab exists. Anything in the tab overrides it.
+  var book = {};
+  Object.keys(TEAM_EMAILS).forEach(function (n) { book[n.toLowerCase()] = TEAM_EMAILS[n]; });
+  if (sh.getLastRow() > 1) {
+    sh.getRange(2, 1, sh.getLastRow() - 1, 2).getValues().forEach(function (r) {
+      var n = String(r[0] || '').trim(), e = String(r[1] || '').trim();
+      if (n && e) book[n.toLowerCase()] = e;
+    });
+  }
+  return book;
+}
+function emailFor_(name) { return emailBook_()[String(name || '').trim().toLowerCase()] || ''; }
+
+// The fixed copy list, minus anyone who is also a recipient.
+// `to` may be one address or several separated by commas.
+function ccFor_(auditor, to) {
+  var skip = {};
+  String(to || '').split(',').forEach(function (t) { skip[t.trim().toLowerCase()] = 1; });
+  return String(CC_EMAILS).split(',')
+    .map(function (e) { return e.trim(); })
+    .filter(function (e) { return e && !skip[e.toLowerCase()]; })
+    .join(',');
+}
+
+/* ══ THE RESULT EMAIL ════════════════════════════════════
+ * MailApp sends from whichever account deployed this web app.
+ */
+function sendAuditEmail_(d, to) {
+  var score    = Number(d.score) || 0;
+  var critical = d.criticalBreach === 'YES' || d.criticalBreach === true;
+  var date     = d.auditDate || Utilities.formatDate(new Date(), tz_(), 'yyyy-MM-dd');
+  var pretty   = Utilities.formatDate(new Date(date + 'T12:00:00'), tz_(), 'd MMMM yyyy');
+  var cc       = ccFor_(d.auditorName, to);
+
+  MailApp.sendEmail({
+    to:       to,
+    subject:  'Your Call QA — ' + (critical ? 'Critical breach' : score + '%') + ' · ' + pretty,
+    htmlBody: auditEmailHtml_(d, score, critical, pretty),
+    name:     'Ali Raza — HOF Compliance',
+    replyTo:  Session.getEffectiveUser().getEmail(),
+    cc:       cc
+  });
+  return cc;
+}
+
+/* ══ THE ESCALATION EMAILS ═══════════════════════════════
+ * One per ticked "Escalate" box: the same report, written to that person
+ * (an entry in ESCALATIONS), with CC_EMAILS copied.
+ */
+function sendEscalationEmail_(d, person) {
+  var score    = Number(d.score) || 0;
+  var critical = d.criticalBreach === 'YES' || d.criticalBreach === true;
+  var date     = d.auditDate || Utilities.formatDate(new Date(), tz_(), 'yyyy-MM-dd');
+  var pretty   = Utilities.formatDate(new Date(date + 'T12:00:00'), tz_(), 'd MMMM yyyy');
+  var cc       = ccFor_(d.auditorName, person.email);
+
+  MailApp.sendEmail({
+    to:       person.email,
+    subject:  'Escalation: ' + (d.caseManager || '') + ' — Service Call QA ' +
+              (critical ? 'Critical breach' : score + '%') + ' · ' + pretty,
+    htmlBody: auditEmailHtml_(d, score, critical, pretty, [person.name]),
+    name:     'Ali Raza — HOF Compliance',
+    replyTo:  Session.getEffectiveUser().getEmail(),
+    cc:       cc
+  });
+  return cc;
+}
+
+// Which "Escalate" boxes were ticked, as ESCALATIONS keys. The form sends a
+// list such as ['adnan', 'kysha']; an older copy of the form sends true,
+// which meant Adnan. Unknown names and repeats are ignored.
+function escalationKeys_(v) {
+  if (v === true || v === 'YES' || v === 'true') v = ['adnan'];
+  var list = Array.isArray(v) ? v : String(v || '').split(',');
+  var seen = {};
+  return list.map(function (k) { return String(k).trim().toLowerCase(); })
+             .filter(function (k) {
+               if (!Object.prototype.hasOwnProperty.call(ESCALATIONS, k) || seen[k]) return false;
+               seen[k] = 1;
+               return true;
+             });
+}
+
+// ['Hamza', 'Waleed'] -> 'Hamza & Waleed';  three or more get commas too.
+function nameList_(names, last) {
+  if (names.length < 2) return names.join('');
+  return names.slice(0, -1).join(', ') + last + names[names.length - 1];
+}
+
+// escalateTo: [name] of the ESCALATIONS person when this is an escalation
+// copy. Without it the email is written to the person audited.
+function auditEmailHtml_(d, score, critical, pretty, escalateTo) {
+  var SOFT = "'Century Gothic','Trebuchet MS','Gill Sans',sans-serif";
+  var SANS = "'Helvetica Neue',Helvetica,Arial,sans-serif";
+  var qna  = d.questionnaireNA === 'YES' || d.questionnaireNA === true;
+  var escalated = !!(escalateTo && escalateTo.length);
+
+  var grade, gColor;
+  if (critical)           { grade = 'CRITICAL BREACH'; gColor = '#fca5a5'; }
+  else if (score === 100) { grade = 'PERFECT';         gColor = '#86efac'; }
+  else if (score >= 85)   { grade = 'COMPLIANT';       gColor = '#86efac'; }
+  else if (score >= 60)   { grade = 'NEEDS WORK';      gColor = '#fcd34d'; }
+  else                    { grade = 'BELOW STANDARD';  gColor = '#fca5a5'; }
+
+  var cell = 'padding:9px 14px;border-bottom:1px solid #E5E7EB;font-family:' + SANS + ';font-size:13px;';
+  var missed = 0, rows = '';
+
+  EMAIL_SECTIONS.forEach(function (sec) {
+    var off = sec.naable && qna;
+    var earned = 0, max = 0;
+    sec.items.forEach(function (it) {
+      var w = it[2] + (qna && it[3] ? it[3] : 0);
+      max += w;
+      if (String(d[it[0]] || 'YES').toUpperCase() !== 'NO') earned += w;
+    });
+    if (critical) earned = 0;
+
+    rows += '<tr style="background:#F9FAFB;"><td colspan="2" style="padding:9px 14px;border-bottom:1px solid #E5E7EB;font-family:' + SANS + ';font-size:12px;font-weight:700;color:#111827;">' +
+      esc_(sec.name) + '</td><td align="right" style="padding:9px 14px;border-bottom:1px solid #E5E7EB;font-family:' + SOFT + ';font-size:12px;font-weight:700;color:#6B7280;">' +
+      (off ? 'N/A' : earned + ' / ' + max) + '</td></tr>';
+
+    if (off) {
+      rows += '<tr><td colspan="3" style="' + cell + 'color:#B45309;background:#FFFBEB;">Not applicable to this case (non-USA) — its 10% was added to Process.</td></tr>';
+      return;
+    }
+    sec.items.forEach(function (it) {
+      var w = it[2] + (qna && it[3] ? it[3] : 0);
+      var passed = String(d[it[0]] || 'YES').toUpperCase() !== 'NO';
+      if (!passed) missed++;
+      rows += '<tr style="background:' + (passed ? '#ffffff' : '#FEF2F2') + ';">' +
+        '<td style="' + cell + 'color:#374151;padding-left:24px;">' + esc_(it[1]) + '</td>' +
+        '<td align="center" style="' + cell + 'font-family:' + SOFT + ';color:#6B7280;">' + w + '%</td>' +
+        '<td align="right" style="' + cell + 'font-weight:700;color:' + (passed ? '#059669' : '#DC2626') + ';">' +
+          (passed ? '&#10003; Met' : '&#10007; Missed') + '</td></tr>';
+    });
+  });
+
+  var criticalBanner = critical ?
+    '<tr><td style="padding:18px 26px 0;"><div style="background:#FEF2F2;border:1px solid #FECACA;border-left:4px solid #DC2626;border-radius:8px;padding:12px 14px;font-family:' + SANS + ';font-size:13px;color:#991B1B;line-height:1.5;">' +
+    '<b>Critical breach.</b> This call was scored 0 because of a false promise or a privacy issue.' +
+    (escalated ? '' : ' Please review the call with your team lead.') +
+    '</div></td></tr>' : '';
+
+  var comments = String(d.comments || '').trim();
+  var commentBlock = comments ?
+    '<tr><td style="padding:18px 26px 0;">' +
+      '<div style="font-family:' + SANS + ';font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:#6B7280;margin-bottom:6px;">Auditor\'s observations</div>' +
+      '<div style="font-family:' + SANS + ';font-size:13px;color:#374151;line-height:1.6;background:#F9FAFB;border-left:3px solid #1848C8;padding:11px 14px;">' + esc_(comments) + '</div>' +
+    '</td></tr>' : '';
+
+  function fact(k, v) {
+    return '<tr><td style="padding:5px 0;font-family:' + SANS + ';font-size:12px;color:#6B7280;width:110px;">' + k + '</td>' +
+           '<td style="padding:5px 0;font-family:' + SANS + ';font-size:12px;color:#111827;">' + v + '</td></tr>';
+  }
+  var link = String(d.hubspotLink || '').trim();
+  var facts =
+    fact('Call date', esc_(pretty)) +
+    fact('Ziwo ID', esc_(d.ziwoId || '—')) +
+    fact('Duration', esc_(d.callDuration || '—')) +
+    fact('Audited by', esc_(d.auditorName || '—')) +
+    (link ? fact('Record', '<a href="' + esc_(link) + '" style="color:#1848C8;text-decoration:none;font-weight:600;">Open in HubSpot &rarr;</a>') : '');
+
+  var first = String(d.caseManager || '').split(' ')[0];
+  var intro = critical
+    ? 'Your call has been reviewed. A critical issue was found, details below.'
+    : missed === 0
+      ? 'Your call has been reviewed and met every standard. Well done.'
+      : 'Your call has been reviewed. ' + missed + ' point' + (missed === 1 ? '' : 's') + ' to improve are highlighted below.';
+
+  // The escalation copy greets the escalation contacts instead.
+  var hello = first;
+  if (escalated) {
+    var who = String(d.caseManager || 'the case manager');
+    hello = nameList_(escalateTo.map(function (n) { return n.split(' ')[0]; }), ' and ');
+    intro = esc_(d.auditorName || 'The auditor') + ' has escalated ' + esc_(who) + (/s$/i.test(who) ? '\'' : '\'s') +
+      ' call for your review. ' +
+      (critical ? 'It was scored 0 for a critical breach, details below.'
+        : missed === 0 ? 'It met every scored standard' + (comments ? '; see the auditor\'s observations below.' : '.')
+        : missed + ' point' + (missed === 1 ? ' was' : 's were') + ' missed, highlighted below.');
   }
 
-  const total = calcScore();
-  const payload = {
-    caseManager: cm, auditorName: au, auditDate: document.getElementById('auditDate').value,
-    ziwoId: zw, hubspotLink: hl, callDuration: du,
-    comments: document.getElementById('comments').value,
-    questionnaireNA: questionnaireNA ? 'YES' : '',
-    criticalBreach: criticalBreach ? 'YES' : '',
-    score: total, scorePercent: total, team: TEAM,
-    sendEmail: document.getElementById('sendEmail').checked,
-    escalate:  document.getElementById('escalate').checked
-  };
-  // per-section earned/max, and every individual answer
-  SECTIONS.forEach(sec => {
-    payload['sec_' + sec.id] = sectionActive(sec)
-      ? (criticalBreach ? 0 : sectionEarned(sec)) + '/' + sectionMax(sec) : 'N/A';
-    sec.items.forEach(i => { payload[i.id] = sectionActive(sec) ? (answers[i.id] || 'YES') : 'N/A'; });
-  });
-
-  // Optimistic: confirm + reset now, POST in the background.
-  showToast('✓ Audit submitted to Google Sheet!','success');
-  resetForm();
-
-  fetch(APPS_SCRIPT_URL, { method:'POST', headers:{'Content-Type':'text/plain'}, body: JSON.stringify(payload) })
-    .then(r => r.json())
-    .then(res => {
-      if (res.status !== 'success') throw new Error(res.message || 'Unknown error');
-      // The audit is saved either way; the emails are reported separately.
-      const good = [], bad = [];
-      if (res.email === 'sent')            good.push('✉ Result emailed to ' + cm + (res.emailCc ? ' (cc ' + res.emailCc + ')' : ''));
-      else if (res.email === 'no-address') bad.push('no email on file for ' + cm + '. Add it in the Team Emails tab');
-      else if (res.email === 'failed')     bad.push('the result email failed: ' + (res.emailError || 'unknown'));
-      if (res.escalation === 'sent')        good.push('⚠ Escalated to ' + res.escalatedTo);
-      else if (res.escalation === 'failed') bad.push('the escalation failed: ' + (res.escalationError || 'unknown'));
-      else if (payload.escalate)            bad.push('the escalation was not sent. The sheet\'s Apps Script still needs the new version');
-      if (bad.length)       showToast('Saved — but ' + bad.join('; ') + (good.length ? '. ' + good.join(' · ') : ''), 'error', 7000);
-      else if (good.length) showToast(good.join(' · '), 'success', payload.escalate ? 6000 : 3500);
-    })
-    .catch(e => showToast('Submission failed — please re-enter: ' + e.message, 'error'));
+  return '' +
+'<body style="margin:0;padding:0;background:#f3f4f6;">' +
+'<table width="100%" cellpadding="0" cellspacing="0" bgcolor="#f3f4f6" style="background:#f3f4f6;">' +
+ '<tr><td align="center" bgcolor="#f3f4f6" style="background:#f3f4f6;padding:28px 12px 48px;">' +
+  '<table width="600" cellpadding="0" cellspacing="0" style="width:600px;max-width:100%;background:#ffffff;border-radius:10px;overflow:hidden;">' +
+   '<tr><td style="background:#0f2d8a;background-image:linear-gradient(135deg,#1e40af 0%,#0f2d8a 52%,#0a1f6e 100%);padding:26px;">' +
+     '<div style="font-family:' + SANS + ';font-size:11px;letter-spacing:1.2px;color:rgba(160,200,255,.9);text-transform:uppercase;">HOF Migration &middot; Service Call QA' +
+       (escalated ? ' &middot; <span style="color:#fcd34d;font-weight:700;">Escalation</span>' : '') + '</div>' +
+     '<table width="100%" cellpadding="0" cellspacing="0" style="margin-top:10px;"><tr>' +
+       '<td style="font-family:' + SANS + ';font-size:22px;font-weight:800;color:#ffffff;">' + esc_(d.caseManager || '') + '</td>' +
+       '<td align="right" style="font-family:' + SOFT + ';font-size:46px;font-weight:700;color:#ffffff;line-height:1;">' + (critical ? 0 : score) +
+         '<span style="font-size:18px;color:rgba(255,255,255,.6);">%</span></td>' +
+     '</tr><tr>' +
+       '<td style="font-family:' + SANS + ';font-size:12px;color:rgba(255,255,255,.75);padding-top:4px;">' + esc_(pretty) + '</td>' +
+       '<td align="right" style="font-family:' + SANS + ';font-size:12px;font-weight:700;letter-spacing:1px;color:' + gColor + ';padding-top:4px;">' + grade + '</td>' +
+     '</tr></table>' +
+   '</td></tr>' +
+   '<tr><td style="padding:20px 26px 0;font-family:' + SANS + ';font-size:14px;color:#374151;line-height:1.6;">' +
+     'Hi ' + esc_(hello) + ',<br>' + intro + '</td></tr>' +
+   criticalBanner +
+   '<tr><td style="padding:18px 26px 0;">' +
+     '<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E5E7EB;border-radius:8px;overflow:hidden;">' +
+       '<tr style="background:#EEF2FF;">' +
+         '<td style="padding:9px 14px;font-family:' + SANS + ';font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:#4338CA;">Criterion</td>' +
+         '<td align="center" style="padding:9px 8px;font-family:' + SANS + ';font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:#4338CA;">Weight</td>' +
+         '<td align="right" style="padding:9px 14px;font-family:' + SANS + ';font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:#4338CA;">Result</td>' +
+       '</tr>' + rows +
+     '</table></td></tr>' +
+   commentBlock +
+   '<tr><td style="padding:18px 26px 22px;"><table cellpadding="0" cellspacing="0">' + facts + '</table></td></tr>' +
+   '<tr><td style="padding:0 26px 22px;font-family:' + SANS + ';font-size:12px;color:#6B7280;line-height:1.6;">Questions about this audit? Just reply to this email.</td></tr>' +
+   '<tr><td style="background:#0a1650;padding:18px 26px;"><table width="100%"><tr>' +
+     '<td style="font-family:' + SANS + ';font-size:12px;color:#ffffff;">Ali Raza<br><span style="color:rgba(255,255,255,.6);">Compliance Lead, HOF Migration</span></td>' +
+     '<td align="right" style="font-family:' + SANS + ';font-size:11px;color:rgba(255,255,255,.6);">Service Call QA</td>' +
+   '</tr></table></td></tr>' +
+  '</table></td></tr></table></body>';
 }
 
-/* ─── RESET ──────────────────────────────────── */
-function resetForm() {
-  questionnaireNA = false;
-  criticalBreach  = false;
-  SECTIONS.forEach(s => s.items.forEach(i => answers[i.id] = null));
-  ['caseManager','auditorName','ziwoId','hubspotLink','callDuration','comments'].forEach(id => {
-    const el = document.getElementById(id); if (el) el.value = '';
-  });
-  document.getElementById('auditDate').value = new Date().toISOString().split('T')[0];
-  document.getElementById('escalate').checked = false;   // escalation is per audit, never carried over
-  renderSections();
-  refreshScore();
+function esc_(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-/* ─── EMAIL PREFERENCE ───────────────────────── */
-function saveEmailPref() {
-  try { localStorage.setItem('serviceqa_sendEmail', document.getElementById('sendEmail').checked ? '1' : '0'); } catch (e) {}
-}
-function loadEmailPref() {
-  try { document.getElementById('sendEmail').checked = localStorage.getItem('serviceqa_sendEmail') === '1'; } catch (e) {}
+// Run ONCE after pasting: grants "send email as you" and creates the Team Emails tab.
+function authorizeEmail() {
+  Logger.log('Email permission OK — ' + MailApp.getRemainingDailyQuota() + ' sends left today.');
+  emailBook_();
+  Logger.log('Team Emails tab ready.');
 }
 
-function showToast(msg, type='success', ms=3500) {
-  const t = document.getElementById('toast');
-  t.textContent = msg; t.className = `toast ${type} show`;
-  clearTimeout(showToast.timer);   // a newer message is never hidden by an older timer
-  showToast.timer = setTimeout(() => t.classList.remove('show'), ms);
+function round1_(v) { return Math.round(v * 10) / 10; }
+function fmtDate_(v) {
+  if (v instanceof Date) return Utilities.formatDate(v, tz_(), 'yyyy-MM-dd');
+  return String(v || '').trim();
 }
-</script>
-</body>
-</html>
+function monthLabel_(key) {
+  var p = key.split('-');
+  var names = ['January','February','March','April','May','June',
+               'July','August','September','October','November','December'];
+  return (names[parseInt(p[1], 10) - 1] || p[1]) + ' ' + p[0];
+}
+function tz_()  { return SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone() || 'Asia/Karachi'; }
+function json_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
